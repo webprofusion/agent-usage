@@ -2,6 +2,8 @@
 
 A Rust and [GPUI](https://gpui.rs/docs/) tray app for Windows and macOS. Compare the percentage **remaining** in each usage window before starting work. A large five-hour balance can still be limited by the weekly allowance. Percentages across services represent different amounts of work.
 
+![Agent Usage on Windows showing remaining quotas and reset times for Codex, Claude, Copilot and Antigravity](docs/agent-usage.png)
+
 ## Run
 
 The first command opens the dashboard. Use the second instead for a tray-only start.
