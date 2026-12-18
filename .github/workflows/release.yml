@@ -136,14 +136,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          files=(
-            "Agent-Usage-$VERSION-windows-x64-setup.exe"
-            "Agent-Usage-$VERSION-macos-universal.pkg"
-            "Agent-Usage-$VERSION-linux-x64.deb"
-            "Agent-Usage-$VERSION-linux-x64.tar.gz"
-          )
-          for file in "${files[@]}"; do
+          # GitHub's releases/latest/download URLs require stable asset names.
+          files=()
+          for suffix in windows-x64-setup.exe macos-universal.pkg linux-x64.deb linux-x64.tar.gz; do
+            file="Agent-Usage-$VERSION-$suffix"
             test -s "$file" || { echo "::error::Missing or empty $file"; exit 1; }
+            mv -- "$file" "Agent-Usage-$suffix"
+            files+=("Agent-Usage-$suffix")
           done
           sha256sum "${files[@]}" > SHA256SUMS.txt
           tag="v$VERSION"

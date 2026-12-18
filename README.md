@@ -1,5 +1,7 @@
 # Agent Usage
 
+**Download the latest release** · [Windows x64 (.exe)](https://github.com/webprofusion/agent-usage/releases/latest/download/Agent-Usage-windows-x64-setup.exe) · [macOS universal (.pkg)](https://github.com/webprofusion/agent-usage/releases/latest/download/Agent-Usage-macos-universal.pkg) · [Linux x64 (.deb)](https://github.com/webprofusion/agent-usage/releases/latest/download/Agent-Usage-linux-x64.deb) · [Linux x64 (.tar.gz)](https://github.com/webprofusion/agent-usage/releases/latest/download/Agent-Usage-linux-x64.tar.gz)
+
 A Rust and [GPUI](https://gpui.rs/docs/) tray app for Windows, macOS and Linux. Compare the percentage **remaining** in each usage window before starting work. A large five-hour balance can still be limited by the weekly allowance. Percentages across services represent different amounts of work.
 
 ![Agent Usage on Windows showing remaining quotas and reset times for Codex, Claude, Copilot and Antigravity](docs/agent-usage.png)
