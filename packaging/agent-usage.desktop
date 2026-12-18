@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Usage
+Comment=Monitor AI usage limits and reset times
+Exec=agent-usage
+Icon=agent-usage
+Terminal=false
+Categories=Utility;
+StartupWMClass=agent-usage

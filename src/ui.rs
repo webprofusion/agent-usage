@@ -138,6 +138,7 @@ impl Entry {
 }
 
 pub struct Dashboard {
+    pub update_status: crate::updates::Status,
     rows: [Entry; 4],
     tx: Sender<Event>,
     tray: bool,
@@ -149,6 +150,7 @@ pub struct Dashboard {
 impl Dashboard {
     pub fn new(tx: Sender<Event>, tray: bool) -> Self {
         Self {
+            update_status: crate::updates::Status::Idle,
             rows: ALL.map(|provider| Entry {
                 provider,
                 data: None,
@@ -563,6 +565,8 @@ impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Utc::now();
         let tx = self.tx.clone();
+        let updater = tx.clone();
+        let url = self.update_status.release_url();
         let cards = (0..4).map(|i| self.card(i, now, cx)).collect::<Vec<_>>();
         col()
             .size_full()
@@ -587,13 +591,36 @@ impl Render for Dashboard {
                     .py(px(12.))
                     .child(label(
                         if self.tray {
-                            "Refreshes every 5 min   ·   Close to keep running in the tray"
+                            "Refreshes every 5 min   ·   Close to tray"
                         } else {
                             "Tray unavailable   ·   Close to quit"
                         },
                         12.,
                         MUTED,
                     ))
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(label(concat!("v", env!("CARGO_PKG_VERSION")), 12., MUTED))
+                            .child(
+                                label(
+                                    self.update_status.label(),
+                                    13.,
+                                    if url.is_some() { GREEN } else { MUTED },
+                                )
+                                .id("updates")
+                                .cursor_pointer()
+                                .py_1()
+                                .hover(|s| s.text_color(rgb(TEXT)))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(link) = &url {
+                                        cx.open_url(link)
+                                    } else {
+                                        let _ = updater.try_send(Event::CheckUpdates);
+                                    }
+                                }),
+                            ),
+                    )
                     .child(
                         label("Quit", 13., MUTED)
                             .id("quit")

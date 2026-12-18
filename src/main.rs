@@ -4,6 +4,7 @@ mod brand;
 mod providers;
 mod tray;
 mod ui;
+mod updates;
 mod usage;
 
 use gpui::{
@@ -19,6 +20,9 @@ enum Event {
     Refresh,
     Quit,
     Tick,
+    TrayUpdates,
+    CheckUpdates,
+    UpdatesChecked(updates::Status),
     ClaudeConnected(bool),
     Result(Provider, Option<Reading>),
 }
@@ -32,6 +36,7 @@ fn show(view: Entity<Dashboard>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(920.), px(738.)), cx);
     cx.open_window(
         WindowOptions {
+            app_id: Some("agent-usage".into()),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(754.), px(430.))),
             titlebar: Some(TitlebarOptions {
@@ -65,6 +70,15 @@ fn main() {
                 show(view.clone(), cx);
             }
             let _ = tx.try_send(Event::Refresh);
+            let updater = tx.clone();
+            cx.spawn(async move |cx| {
+                while updater.send(Event::CheckUpdates).await.is_ok() {
+                    cx.background_executor()
+                        .timer(Duration::from_hours(24))
+                        .await;
+                }
+            })
+            .detach();
             let timer = tx.clone();
             cx.spawn(async move |cx| {
                 loop {
@@ -81,6 +95,31 @@ fn main() {
                 while let Ok(event) = rx.recv().await {
                     cx.update(|cx| {
                         match event {
+                            Event::TrayUpdates => {
+                                if let Some(url) = view.read(cx).update_status.release_url() {
+                                    cx.open_url(&url);
+                                } else {
+                                    show(view.clone(), cx);
+                                    let _ = tx.try_send(Event::CheckUpdates);
+                                }
+                            }
+                            Event::CheckUpdates => {
+                                if view.read(cx).update_status != updates::Status::Checking {
+                                    view.update(cx, |ui, cx| {
+                                        ui.update_status = updates::Status::Checking;
+                                        cx.notify();
+                                    });
+                                    let sender = tx.clone();
+                                    std::thread::spawn(move || {
+                                        let _ = sender
+                                            .try_send(Event::UpdatesChecked(updates::check()));
+                                    });
+                                }
+                            }
+                            Event::UpdatesChecked(status) => view.update(cx, |ui, cx| {
+                                ui.update_status = status;
+                                cx.notify();
+                            }),
                             Event::Show => {
                                 show(view.clone(), cx);
                                 let _ = tx.try_send(Event::Tick);
@@ -113,7 +152,7 @@ fn main() {
                         }
                         if let Some(tray) = &mut tray {
                             let ui = view.read(cx);
-                            tray.update(ui.tooltip(), ui.tray_lines());
+                            tray.update(ui.tooltip(), ui.tray_lines(), &ui.update_status);
                         }
                     });
                 }

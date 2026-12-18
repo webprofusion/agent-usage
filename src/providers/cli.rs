@@ -63,6 +63,15 @@ fn codex_path(home: &Path) -> Option<PathBuf> {
     if let Some(path) = env::var_os("AGENT_USAGE_CODEX") {
         return Some(path.into());
     }
+    #[cfg(target_os = "linux")]
+    for path in [
+        home.join(".local/bin/codex"),
+        home.join(".npm-global/bin/codex"),
+    ] {
+        if path.is_file() {
+            return Some(path);
+        }
+    }
     #[cfg(windows)]
     {
         let mut ps = Command::new(
@@ -109,7 +118,9 @@ fn codex_path(home: &Path) -> Option<PathBuf> {
 }
 
 const REQUEST: &str = concat!(
-    "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agent_usage\",\"version\":\"0.1.0\"}}}\n",
+    "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"agent_usage\",\"version\":\"",
+    env!("CARGO_PKG_VERSION"),
+    "\"}}}\n",
     "{\"method\":\"initialized\"}\n",
     "{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
 );
@@ -265,6 +276,15 @@ fn parse_copilot(data: &Value) -> Option<Reading> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_handshake_reports_the_package_version() {
+        let init: Value = serde_json::from_str(REQUEST.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            init["params"]["clientInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
 
     #[test]
     fn codex_uses_actual_window_lengths_and_separate_limits() {

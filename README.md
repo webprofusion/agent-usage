@@ -1,10 +1,24 @@
 # Agent Usage
 
-A Rust and [GPUI](https://gpui.rs/docs/) tray app for Windows and macOS. Compare the percentage **remaining** in each usage window before starting work. A large five-hour balance can still be limited by the weekly allowance. Percentages across services represent different amounts of work.
+A Rust and [GPUI](https://gpui.rs/docs/) tray app for Windows, macOS and Linux. Compare the percentage **remaining** in each usage window before starting work. A large five-hour balance can still be limited by the weekly allowance. Percentages across services represent different amounts of work.
 
 ![Agent Usage on Windows showing remaining quotas and reset times for Codex, Claude, Copilot and Antigravity](docs/agent-usage.png)
 
-## Run
+## Install and update
+
+Download the package for your system from [GitHub Releases](https://github.com/webprofusion/agent-usage/releases). Quit the running agent from its tray menu before upgrading.
+
+| System | Package | Installation |
+| --- | --- | --- |
+| Windows x64 | `windows-x64-setup.exe` | Installs for the current user with a Start menu shortcut and optional desktop shortcut and tray startup. Remove it from Installed apps. |
+| macOS 13+ | `macos-universal.pkg` | Installs Agent Usage in Applications. One package includes Apple silicon and Intel binaries. |
+| Linux x64 | `linux-x64.deb` or `linux-x64.tar.gz` | The Debian package includes a desktop launcher. The archive contains the executable and needs the system libraries. Release builds target Ubuntu 24.04. Use an X11 or Wayland session with Vulkan and a StatusNotifierItem tray host. |
+
+The Windows and macOS installers are unsigned. The Mac app uses an ad hoc signature and is not notarized. Releases include `SHA256SUMS.txt` for integrity checks.
+
+The app checks [GitHub's public releases API](https://docs.github.com/en/rest/releases/releases#list-releases) on startup and every 24 hours. Use **Check for updates** in the tray or click the update status beside the version in the dashboard. A newer stable version opens its GitHub release page when selected. Installation is manual. The check sends no account data or GitHub credentials.
+
+## Run from a Windows build
 
 The first command opens the dashboard. Use the second instead for a tray-only start.
 
@@ -49,7 +63,7 @@ Claude Code handles authentication using a [separate configuration directory](ht
 
 ## Build and test
 
-Install stable Rust and the [GPUI platform dependencies](https://gpui.rs/docs/installation/). Windows requires MSVC C++ tools and the Windows SDK. macOS requires Xcode with Metal tools. Build on the target OS.
+Install stable Rust and the [GPUI platform dependencies](https://gpui.rs/docs/installation/). Windows requires MSVC C++ tools and the Windows SDK. macOS requires Xcode. Linux needs the [X11 and Wayland development libraries](https://gpui.rs/docs/platforms/linux/) and OpenSSL headers. Build on the target OS.
 
 ```powershell
 cargo test --locked
@@ -58,4 +72,12 @@ cargo build --release --locked
 cargo run --release --locked -- --tray
 ```
 
-Default tests use synthetic payloads and require no accounts. To separately check the installed Antigravity CLI and Claude reader, run `cargo test --locked installed_client -- --ignored --nocapture`. The Claude check reports which source succeeded. The native macOS build uses accessory mode with a menu bar icon. This project does not include signed installers.
+Default tests use synthetic payloads and require no accounts. To separately check the installed Antigravity CLI and Claude reader, run `cargo test --locked installed_client -- --ignored --nocapture`. The Claude check reports which source succeeded. To test the public update endpoint, run `cargo test --locked github_api -- --ignored --nocapture`.
+
+## Create a release
+
+1. Set the package version in `Cargo.toml` to a stable `X.Y.Z` value. Run `cargo check` to refresh `Cargo.lock`. Include both files in the change to `main`.
+2. In GitHub Actions, select [Release](.github/workflows/release.yml) and **Run workflow**. Select `main` and enter that version without a leading `v`. From PowerShell with GitHub CLI you can also run `gh workflow run release.yml --ref main -f version=0.1.0` for version 0.1.0.
+3. The workflow rejects mismatches and existing tags, runs native tests, and builds all four packages. Once all jobs succeed, it creates `vX.Y.Z` at the selected commit and publishes the packages, SHA-256 checksums and generated release notes. Only the publishing job receives write access. No personal access token is needed.
+
+To build the Windows installer locally, put Inno Setup 6's `ISCC.exe` on PATH and run `.\packaging\windows.ps1`. The [macOS](packaging/macos.sh) and [Linux](packaging/linux.sh) scripts use the prerequisites listed in the workflow. All package outputs go to `dist`.

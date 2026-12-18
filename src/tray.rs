@@ -14,10 +14,18 @@ pub struct Tray {
     icon: TrayIcon,
     menu: Menu,
     summaries: Vec<MenuItem>,
+    updates: MenuItem,
 }
 
 impl Tray {
-    pub fn update(&mut self, tooltip: String, lines: Vec<String>) {
+    pub fn update(&mut self, tooltip: String, lines: Vec<String>, status: &crate::updates::Status) {
+        let text = match status {
+            crate::updates::Status::Available(tag) => format!("Update available · {tag}"),
+            _ => "Check for updates".to_owned(),
+        };
+        if self.updates.text() != text {
+            self.updates.set_text(text);
+        }
         let _ = self.icon.set_tooltip(Some(tooltip));
         while self.summaries.len() > lines.len() {
             let _ = self.menu.remove(&self.summaries.pop().unwrap());
@@ -42,16 +50,23 @@ pub fn install(tx: Sender<Event>) -> Option<Tray> {
     let menu = Menu::new();
     let show = MenuItem::new("Show Agent Usage", true, None);
     let refresh = MenuItem::new("Refresh usage", true, None);
+    let updates = MenuItem::new("Check for updates", true, None);
     let quit = MenuItem::new("Quit Agent Usage", true, None);
     menu.append_items(&[
         &PredefinedMenuItem::separator(),
         &show,
         &refresh,
+        &updates,
         &PredefinedMenuItem::separator(),
         &quit,
     ])
     .ok()?;
-    let ids = (show.id().clone(), refresh.id().clone(), quit.id().clone());
+    let ids = (
+        show.id().clone(),
+        refresh.id().clone(),
+        quit.id().clone(),
+        updates.id().clone(),
+    );
     let sender = tx.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
         let action = if event.id == ids.0 {
@@ -60,6 +75,8 @@ pub fn install(tx: Sender<Event>) -> Option<Tray> {
             Event::Refresh
         } else if event.id == ids.2 {
             Event::Quit
+        } else if event.id == ids.3 {
+            Event::TrayUpdates
         } else {
             return;
         };
@@ -93,5 +110,6 @@ pub fn install(tx: Sender<Event>) -> Option<Tray> {
         icon,
         menu,
         summaries: Vec::new(),
+        updates,
     })
 }
