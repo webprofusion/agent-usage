@@ -22,7 +22,7 @@ The app checks [GitHub's public releases API](https://docs.github.com/en/rest/re
 
 ## Run from a Windows build
 
-The first command opens the dashboard. Use the second instead for a tray-only start.
+The first command opens the dashboard or brings the running copy forward, even if you closed it to the tray. The second starts the app in the tray and leaves an existing instance undisturbed.
 
 ```powershell
 .\target\release\agent-usage.exe
