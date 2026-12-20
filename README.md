@@ -8,7 +8,7 @@ A Rust and [GPUI](https://gpui.rs/docs/) tray app for Windows, macOS and Linux. 
 
 ## Install and update
 
-Download the package for your system from [GitHub Releases](https://github.com/webprofusion/agent-usage/releases). Quit the running agent from its tray menu before upgrading.
+See [what changed in each version](CHANGELOG.md) and download the package for your system from [GitHub Releases](https://github.com/webprofusion/agent-usage/releases). Quit the running agent from its tray menu before upgrading.
 
 | System | Package | Installation |
 | --- | --- | --- |
@@ -30,8 +30,9 @@ The first command opens the dashboard or brings the running copy forward, even i
 ```
 
 - Left-click the three bars in the tray or menu bar to show the dashboard. The same icon appears on the Windows taskbar while the dashboard is open or minimized. Closing the window leaves the agent running in the tray.
-- Hover for remaining percentages. Windows has a short tooltip, so Claude has priority. Right-click for the full breakdown by provider and model group, plus Show, Refresh and Quit. A session is the provider's five-hour window. Weekly and monthly limits are labeled separately.
-- Click a provider for models and the source timestamp. Scroll to see additional groups. Reset dates use local time.
+- Hover for remaining percentages. The short Windows tooltip prioritizes limit warnings, then Claude. Right-click for the full breakdown by provider and model group, plus Show, Refresh and Quit.
+- **100% used** means a quota is exhausted. When a shared limit such as the weekly allowance runs out, the five-hour session shows **Blocked** in place of its unused balance. Check the exhausted limit for its reset time. A model-specific limit affects only that model, and separate model groups remain independent.
+- Click a provider for models and the source timestamp. Scroll to see additional groups. Clock times show your local UTC offset at the displayed instant. Countdowns use elapsed time across daylight-saving changes. A Copilot reset supplied as a date alone is interpreted as midnight UTC.
 - Each provider refreshes every five minutes, with two-minute retries for old or missing readings. A known reset triggers a check on the next 30-second tick. Refresh immediately checks any providers that are idle.
 - Grey bars mark old or offline readings. The agent keeps the last successful result in memory if a check fails. It flags samples at 30 minutes and hides percentages once a known reset has passed.
 - Quit from the window or tray to stop polling. The app leaves login startup settings alone.
@@ -78,7 +79,7 @@ Default tests use synthetic payloads and require no accounts. To separately chec
 
 ## Create a release
 
-1. Set the package version in `Cargo.toml` to a stable `X.Y.Z` value. Run `cargo check` to refresh `Cargo.lock`. Include both files in the change to `main`.
+1. Set the package version in `Cargo.toml` to a stable `X.Y.Z` value. Run `cargo check` to refresh `Cargo.lock`. Summarize user-facing changes in [CHANGELOG.md](CHANGELOG.md) and include all three files in the change to `main`.
 2. In GitHub Actions, select [Release](.github/workflows/release.yml) and **Run workflow**. Select `main` and enter that version without a leading `v`. From PowerShell with GitHub CLI you can also run `gh workflow run release.yml --ref main -f version=0.1.0` for version 0.1.0.
 3. The workflow rejects mismatches and existing tags, runs native tests, and builds all four packages. Once all jobs succeed, it creates `vX.Y.Z` at the selected commit and publishes the packages, SHA-256 checksums and generated release notes. Only the publishing job receives write access. No personal access token is needed.
 

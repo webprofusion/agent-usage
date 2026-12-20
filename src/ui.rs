@@ -3,7 +3,7 @@ mod icons;
 
 use crate::{
     Event,
-    usage::{ALL, Pool, Provider, Reading, Stamp},
+    usage::{ALL, MeterState, Pool, Provider, Quota, Reading, Stamp},
 };
 use async_channel::Sender;
 use chrono::{Local, Utc};
@@ -43,21 +43,29 @@ struct Entry {
     attempted: Option<Stamp>,
 }
 
+struct Summary {
+    text: String,
+    warning: bool,
+}
+
 impl Entry {
-    fn summary(&self, now: Stamp, compact: bool) -> Vec<String> {
+    fn summary(&self, now: Stamp, compact: bool) -> Vec<Summary> {
         let name = self.provider.name();
+        let status = |message: &str| {
+            vec![Summary {
+                text: format!("{name}  {message}"),
+                warning: false,
+            }]
+        };
         let Some(data) = self.data.as_ref() else {
-            return vec![format!(
-                "{name}  {}",
-                if self.pending {
-                    "Checking"
-                } else {
-                    "Unavailable"
-                }
-            )];
+            return status(if self.pending {
+                "Checking"
+            } else {
+                "Unavailable"
+            });
         };
         if self.failed {
-            return vec![format!("{name}  Offline")];
+            return status("Offline");
         }
         let age = if data.stale(now) {
             format!(" (old · {})", data.age(now))
@@ -79,36 +87,51 @@ impl Entry {
             };
             let mut windows = Vec::new();
             for meter in &pool.meters {
-                if meter.reset.is_some_and(|at| at <= now) {
-                    windows.push(format!("{} reset", meter.label));
-                    continue;
-                }
-                let label = match (meter.label.as_str(), compact) {
-                    ("5 hours", false) => "session",
-                    ("Weekly", false) => "week",
-                    ("Monthly", false) => "month",
-                    ("Daily", false) => "day",
-                    ("5 hours", true) => "5h",
-                    ("Weekly", true) => "wk",
-                    ("Monthly", true) => "mo",
-                    (s, _) => s,
+                let label = match (&meter.quota, compact) {
+                    (Quota::Session, false) => "session",
+                    (Quota::Weekly, false) => "week",
+                    (Quota::Monthly, false) => "month",
+                    (Quota::Daily, false) => "day",
+                    (Quota::Session, true) => "5h",
+                    (Quota::Weekly, true) => "wk",
+                    (Quota::Monthly, true) => "mo",
+                    (q, _) => q.label(),
                 };
-                let percent = meter.percent();
-                windows.push(if compact {
-                    format!("{percent} {label}")
-                } else {
-                    format!("{percent} {label} remaining")
+                let state = pool.state(meter, now);
+                let text = match state {
+                    MeterState::Reset => format!("{label} reset"),
+                    MeterState::Exhausted => format!("{label} 100% used"),
+                    MeterState::Blocked => format!("{label} blocked"),
+                    MeterState::Available if compact => format!("{} {label}", meter.percent()),
+                    MeterState::Available => format!("{} {label} remaining", meter.percent()),
+                };
+                windows.push(Summary {
+                    text,
+                    warning: matches!(state, MeterState::Blocked | MeterState::Exhausted),
+                });
+            }
+            if pool.account_blocked(now) {
+                windows.push(Summary {
+                    text: "Account limit reached".into(),
+                    warning: true,
                 });
             }
             if windows.is_empty() {
-                lines.push(format!("{group}{age}  {}", data.note));
-            } else {
-                for pair in windows.chunks(2) {
-                    lines.push(format!(
-                        "{group}{age}  {}",
-                        pair.join(if compact { "  " } else { ":  " })
-                    ));
+                windows.push(Summary {
+                    text: data.note.clone(),
+                    warning: false,
+                });
+            }
+            for pair in windows.chunks(2) {
+                let mut text = format!("{group}{age}  {}", pair[0].text);
+                if let Some(second) = pair.get(1) {
+                    text.push_str(if compact { "  " } else { ":  " });
+                    text.push_str(&second.text);
                 }
+                lines.push(Summary {
+                    text,
+                    warning: pair.iter().any(|w| w.warning),
+                });
             }
         }
         lines
@@ -211,6 +234,7 @@ impl Dashboard {
         self.rows
             .iter()
             .flat_map(|row| row.summary(now, false))
+            .map(|line| line.text)
             .collect()
     }
     pub fn tooltip(&self) -> String {
@@ -220,24 +244,32 @@ impl Dashboard {
         let now = Utc::now();
         let mut tip = String::new();
         // Windows NOTIFYICONDATA reserves one of the 128 UTF-16 units for NUL.
-        // Keep complete lines, with full wording for Claude and all groups in the menu.
-        for p in [
+        // Prioritize a warning even when it belongs to a later model group.
+        let mut lines = [
             Provider::Claude,
             Provider::Codex,
             Provider::Copilot,
             Provider::Antigravity,
-        ] {
-            let entry = &self.rows[p as usize];
-            if let Some(line) = entry.summary(now, p != Provider::Claude).first()
-                && tip.encode_utf16().count()
-                    + usize::from(!tip.is_empty())
-                    + line.encode_utf16().count()
-                    <= 127
+        ]
+        .into_iter()
+        .filter_map(|p| {
+            self.rows[p as usize]
+                .summary(now, p != Provider::Claude)
+                .into_iter()
+                .min_by_key(|line| !line.warning)
+        })
+        .collect::<Vec<_>>();
+        lines.sort_by_key(|line| !line.warning);
+        for line in lines {
+            if tip.encode_utf16().count()
+                + usize::from(!tip.is_empty())
+                + line.text.encode_utf16().count()
+                <= 127
             {
                 if !tip.is_empty() {
                     tip.push('\n')
                 }
-                tip.push_str(line);
+                tip.push_str(&line.text);
             }
         }
         tip
@@ -250,7 +282,7 @@ impl Dashboard {
             "Checking providers…".into()
         } else {
             self.checked
-                .map(|t| format!("Checked {}", t.with_timezone(&Local).format("%H:%M")))
+                .map(|t| format!("Checked {}", t.with_timezone(&Local).format("%H:%M UTC%:z")))
                 .unwrap_or_default()
         };
         row()
@@ -352,7 +384,7 @@ impl Dashboard {
                 format!(
                     "{}   ·   {}",
                     data.source.unwrap_or(p.source()),
-                    data.at.with_timezone(&Local).format("%b %-d, %H:%M")
+                    data.at.with_timezone(&Local).format("%b %-d, %H:%M UTC%:z")
                 ),
                 13.,
                 MUTED,
@@ -381,12 +413,11 @@ impl Dashboard {
                     ));
                 }
             }
-            if !data.note.is_empty() && p != Provider::Claude {
-                body = body.child(label(
-                    data.note.clone(),
-                    14.,
-                    if p == Provider::Codex { RED } else { TEXT },
-                ));
+            if !data.note.is_empty()
+                && p == Provider::Copilot
+                && !data.pools[0].meters.iter().any(|m| m.expired(now))
+            {
+                body = body.child(label(data.note.clone(), 14., TEXT));
             }
         } else {
             identity = identity.child(title).child(label(
@@ -507,8 +538,14 @@ fn meters(pool: &Pool, now: Stamp, stale: bool) -> Div {
     for pair in pool.meters.chunks(2) {
         let mut line = row().gap(px(26.));
         for m in pair {
-            let expired = m.reset.is_some_and(|t| t <= now);
-            let color = if expired || stale {
+            let state = pool.state(m, now);
+            let (balance, text_color) = match state {
+                MeterState::Available => (m.percent(), TEXT),
+                MeterState::Blocked => ("Blocked".into(), if stale { MUTED } else { RED }),
+                MeterState::Exhausted => ("100% used".into(), if stale { MUTED } else { RED }),
+                MeterState::Reset => ("—".into(), MUTED),
+            };
+            let color = if stale {
                 0x91a1b5
             } else if m.left <= 10. {
                 RED
@@ -517,7 +554,6 @@ fn meters(pool: &Pool, now: Stamp, stale: bool) -> Div {
             } else {
                 GREEN
             };
-            let reset = m.reset_text(now);
             let mut gauge = col()
                 .flex_1()
                 .min_w_0()
@@ -525,15 +561,8 @@ fn meters(pool: &Pool, now: Stamp, stale: bool) -> Div {
                 .child(
                     row()
                         .justify_between()
-                        .child(label(m.label.clone(), 14., 0xd2dbe4))
-                        .child(
-                            label(
-                                if expired { "—".into() } else { m.percent() },
-                                17.,
-                                if expired { MUTED } else { TEXT },
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        ),
+                        .child(label(m.quota.label().to_owned(), 14., 0xd2dbe4))
+                        .child(label(balance, 17., text_color).font_weight(FontWeight::SEMIBOLD)),
                 )
                 .child(
                     div()
@@ -541,7 +570,7 @@ fn meters(pool: &Pool, now: Stamp, stale: bool) -> Div {
                         .h(px(7.))
                         .bg(rgb(0x343f49))
                         .rounded_full()
-                        .when(!expired && m.left > 0., |s| {
+                        .when(state == MeterState::Available, |s| {
                             s.child(
                                 div()
                                     .h_full()
@@ -551,12 +580,27 @@ fn meters(pool: &Pool, now: Stamp, stale: bool) -> Div {
                             )
                         }),
                 );
-            if !reset.is_empty() {
-                gauge = gauge.child(label(reset, 12., if expired { AMBER } else { MUTED }));
+            if state != MeterState::Blocked && m.reset.is_some() {
+                gauge = gauge.child(label(
+                    m.reset_text(now),
+                    12.,
+                    if state == MeterState::Reset {
+                        AMBER
+                    } else {
+                        MUTED
+                    },
+                ));
             }
             line = line.child(gauge);
         }
         result = result.child(line);
+    }
+    if pool.account_blocked(now) {
+        result = result.child(label(
+            "Account limit reached",
+            14.,
+            if stale { MUTED } else { RED },
+        ));
     }
     result
 }
@@ -645,12 +689,56 @@ mod tests {
     fn sample() -> Reading {
         let pool = Pool {
             meters: vec![
-                Meter::new("5 hours", 24., None).unwrap(),
-                Meter::new("Weekly", 65., None).unwrap(),
+                Meter::new(Quota::Session, 24., None).unwrap(),
+                Meter::new(Quota::Weekly, 65., None).unwrap(),
             ],
             ..Default::default()
         };
         Reading::new("Max".into(), vec![pool])
+    }
+
+    #[test]
+    fn tray_prioritizes_an_exhausted_group_and_keeps_other_sessions_available() {
+        let mut ui = Dashboard::new(async_channel::unbounded().0, true);
+        for p in ALL {
+            ui.received(p, Some(sample()));
+        }
+        let mut data = sample();
+        data.pools[0].name = "Gemini Models".into();
+        let mut blocked = sample().pools.remove(0);
+        blocked.name = "Claude and GPT models".into();
+        blocked.meters[0].left = 98.;
+        blocked.meters[1].left = 0.;
+        data.pools.push(blocked);
+        ui.received(Provider::Antigravity, Some(data));
+        let lines = ui.tray_lines().join("\n");
+        assert!(lines.contains("Gemini Models  24% session remaining"));
+        assert!(lines.contains("Claude and GPT models  session blocked:  week 100% used"));
+        assert!(!lines.contains("98%"));
+        let tip = ui.tooltip();
+        assert!(tip.contains("100% used"));
+        assert!(!tip.contains("98%"));
+        if cfg!(windows) {
+            assert!(tip.starts_with("AG Claude/GPT  5h blocked  wk 100% used"));
+            assert!(tip.encode_utf16().count() <= 127);
+        }
+    }
+
+    #[test]
+    fn tray_retires_an_exhaustion_warning_at_reset() {
+        let mut ui = Dashboard::new(async_channel::unbounded().0, true);
+        let mut data = sample();
+        let reset = data.at + Duration::minutes(2);
+        data.pools[0].meters[1] = Meter::new(Quota::Weekly, 0., Some(reset)).unwrap();
+        ui.received(Provider::Claude, Some(data));
+        let entry = &ui.rows[Provider::Claude as usize];
+        let before = entry.summary(reset - Duration::seconds(1), false);
+        assert!(before[0].warning);
+        assert!(!before[0].text.contains("24%"));
+        let after = entry.summary(reset, false);
+        assert!(!after[0].warning);
+        assert!(after[0].text.contains("week reset"));
+        assert!(after[0].text.contains("old"));
     }
 
     #[test]
@@ -660,7 +748,7 @@ mod tests {
             ui.received(p, Some(sample()));
         }
         let mut monthly = sample();
-        monthly.pools[0].meters = vec![Meter::new("Monthly", 65., None).unwrap()];
+        monthly.pools[0].meters = vec![Meter::new(Quota::Monthly, 65., None).unwrap()];
         ui.received(Provider::Copilot, Some(monthly));
         let tip = ui.tooltip();
         assert!(tip.contains("Claude  24% session remaining:  65% week remaining"));

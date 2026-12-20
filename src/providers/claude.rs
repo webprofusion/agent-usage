@@ -1,5 +1,5 @@
 use super::{cli, json_file, newest_first};
-use crate::usage::{Meter, Pool, Reading, Stamp, date, title};
+use crate::usage::{Meter, Pool, Quota, Reading, Stamp, date, title};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read},
@@ -104,17 +104,17 @@ fn parse_live(data: &Value) -> Option<Reading> {
         return None;
     }
     let limits = &data["rate_limits"];
-    let meter = |key: &str, value: &Value| {
+    let meter = |quota, value: &Value| {
         let left = 100. - value["utilization"].as_f64()?;
-        Meter::new(key, left, date(&value["resets_at"]))
+        Meter::new(quota, left, date(&value["resets_at"]))
     };
     let mut pool = Pool::default();
-    for (key, label) in [("five_hour", "5 hours"), ("seven_day", "Weekly")] {
-        pool.meters.extend(meter(label, &limits[key]));
+    for (key, quota) in [("five_hour", Quota::Session), ("seven_day", Quota::Weekly)] {
+        pool.meters.extend(meter(quota, &limits[key]));
     }
     for model in limits["model_scoped"].as_array().into_iter().flatten() {
         if let Some(name) = model["display_name"].as_str() {
-            pool.meters.extend(meter(name, model));
+            pool.meters.extend(meter(Quota::Model(name.into()), model));
         }
     }
     if pool.meters.is_empty() {
@@ -185,10 +185,10 @@ fn parse(history: &Value, account: &Value) -> Option<Reading> {
         .max_by_key(|s| s["t"].as_i64())?;
     let at = Stamp::from_timestamp_millis(sample["t"].as_i64()?)?;
     let mut pool = Pool::default();
-    for (key, label) in [("fh", "5 hours"), ("sd", "Weekly")] {
+    for (key, quota) in [("fh", Quota::Session), ("sd", Quota::Weekly)] {
         if let Some(meter) = sample["u"][key]
             .as_f64()
-            .and_then(|n| Meter::new(label, 100. - n, None))
+            .and_then(|n| Meter::new(quota, 100. - n, None))
         {
             pool.meters.push(meter);
         }
@@ -217,7 +217,25 @@ fn parse(history: &Value, account: &Value) -> Option<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::MeterState;
     use serde_json::json;
+
+    #[test]
+    fn model_exhaustion_is_local_but_weekly_exhaustion_blocks_the_session() {
+        let live = parse_live(&json!({"rate_limits": {
+            "five_hour":{"utilization":10},
+            "model_scoped":[{"display_name":"Weekly","utilization":100}]
+        }}))
+        .unwrap();
+        let pool = &live.pools[0];
+        assert_eq!(pool.state(&pool.meters[0], live.at), MeterState::Available);
+        assert_eq!(pool.state(&pool.meters[1], live.at), MeterState::Exhausted);
+
+        let history = json!({"samples":[{"t":1800000000000_i64,"u":{"fh":0,"sd":100}}]});
+        let sample = parse(&history, &Value::Null).unwrap();
+        let pool = &sample.pools[0];
+        assert_eq!(pool.state(&pool.meters[0], sample.at), MeterState::Blocked);
+    }
 
     #[test]
     fn live_subscription_includes_reset_times_and_model_limits() {
@@ -233,7 +251,7 @@ mod tests {
         assert_eq!(meters[0].left, 24.);
         assert_eq!(meters[0].reset.unwrap().timestamp(), 1798761600);
         assert_eq!(meters[1].left, 65.);
-        assert_eq!(meters[2].label, "Opus");
+        assert_eq!(meters[2].quota, Quota::Model("Opus".into()));
         assert_eq!(meters[2].left, 79.5);
         assert!(parse_live(&json!({"rate_limits_available":false,"rate_limits":null})).is_none());
     }

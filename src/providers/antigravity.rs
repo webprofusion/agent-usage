@@ -1,5 +1,5 @@
 use super::{cli, json_file, newest_first};
-use crate::usage::{Meter, Pool, Reading, date};
+use crate::usage::{Meter, Pool, Quota, Reading, date};
 use serde_json::Value;
 use std::{io::Read, path::Path, process::Command, time::Duration};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -157,19 +157,24 @@ fn parse(summary: &Value, status: &Value) -> Option<Reading> {
             ..Default::default()
         };
         for bucket in group["buckets"].as_array().into_iter().flatten() {
-            let label = match bucket["window"].as_str() {
-                Some("5h") => "5 hours",
-                Some("weekly") => "Weekly",
-                _ => bucket["displayName"]
-                    .as_str()
-                    .or_else(|| bucket["name"].as_str())
-                    .unwrap_or("Quota"),
+            let quota = match bucket["window"].as_str() {
+                Some("5h") => Quota::Session,
+                Some("weekly") => Quota::Weekly,
+                Some("daily") => Quota::Daily,
+                Some("monthly") => Quota::Monthly,
+                _ => Quota::Other(
+                    bucket["displayName"]
+                        .as_str()
+                        .or_else(|| bucket["name"].as_str())
+                        .unwrap_or("Quota")
+                        .into(),
+                ),
             };
-            if let Some(meter) = fraction(label, bucket) {
+            if let Some(meter) = fraction(quota, bucket) {
                 pool.meters.push(meter)
             }
         }
-        pool.meters.sort_by_key(|m| m.label == "Weekly");
+        pool.meters.sort_by_key(|m| m.quota != Quota::Session);
         if !pool.meters.is_empty() {
             pools.push(pool)
         }
@@ -182,12 +187,12 @@ fn parse(summary: &Value, status: &Value) -> Option<Reading> {
             .flatten()
         {
             if let Some(name) = entry["label"].as_str()
-                && let Some(meter) = fraction("Quota", &entry["quotaInfo"])
+                && let Some(meter) = fraction(Quota::Other("Quota".into()), &entry["quotaInfo"])
             {
                 pools.push(Pool {
                     name: name.into(),
                     meters: vec![meter],
-                    models: vec![],
+                    ..Default::default()
                 })
             }
         }
@@ -198,7 +203,7 @@ fn parse(summary: &Value, status: &Value) -> Option<Reading> {
     Some(Reading::new(plan.into(), pools))
 }
 
-fn fraction(label: &str, value: &Value) -> Option<Meter> {
+fn fraction(quota: Quota, value: &Value) -> Option<Meter> {
     let reset = date(&value["resetTime"])
         .or_else(|| date(&value["reset_time"]))
         .filter(|at| at.timestamp() > 0);
@@ -211,7 +216,7 @@ fn fraction(label: &str, value: &Value) -> Option<Meter> {
         None if reset.is_some() => 0.,
         _ => return None,
     };
-    Meter::new(label, left * 100., reset)
+    Meter::new(quota, left * 100., reset)
 }
 
 #[cfg(test)]

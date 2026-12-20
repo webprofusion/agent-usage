@@ -1,5 +1,5 @@
 use super::{json_file, newest_first};
-use crate::usage::{Meter, Pool, Reading, Stamp, date, title};
+use crate::usage::{Meter, Pool, Quota, Reading, Stamp, date, title};
 use serde_json::Value;
 use std::{
     env,
@@ -169,7 +169,13 @@ fn parse_codex(result: &Value) -> Option<Reading> {
     }
     let mut pools = vec![];
     for limit in limits {
-        let mut pool = Pool::default();
+        let mut pool = Pool {
+            limit_reached: limit["spendControlReached"] == true
+                || limit["rateLimitReachedType"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+            ..Default::default()
+        };
         if limit != main {
             pool.name = limit["limitName"]
                 .as_str()
@@ -179,35 +185,32 @@ fn parse_codex(result: &Value) -> Option<Reading> {
         }
         for key in ["primary", "secondary"] {
             let w = &limit[key];
-            let label = match w["windowDurationMins"].as_u64() {
-                Some(10080) => "Weekly".into(),
-                Some(1440) => "Daily".into(),
-                Some(m) if m % 60 == 0 => format!("{} hours", m / 60),
-                Some(m) => format!("{m} min"),
-                None => title(&Value::from(key)),
+            let quota = match w["windowDurationMins"].as_u64() {
+                Some(300) => Quota::Session,
+                Some(10080) => Quota::Weekly,
+                Some(1440) => Quota::Daily,
+                Some(m) if m % 60 == 0 => Quota::Other(format!("{} hours", m / 60)),
+                Some(m) => Quota::Other(format!("{m} min")),
+                None => Quota::Other(title(&Value::from(key))),
             };
             let reset = w["resetsAt"]
                 .as_i64()
                 .and_then(|s| Stamp::from_timestamp(s, 0));
             if let Some(m) = w["usedPercent"]
                 .as_f64()
-                .and_then(|n| Meter::new(&label, 100. - n, reset))
+                .and_then(|n| Meter::new(quota, 100. - n, reset))
             {
                 pool.meters.push(m)
             }
         }
-        if !pool.meters.is_empty() {
+        if !pool.meters.is_empty() || pool.limit_reached {
             pools.push(pool)
         }
     }
     if pools.is_empty() {
         return None;
     }
-    let mut reading = Reading::new(title(&main["planType"]), pools);
-    if main["spendControlReached"] == true || main["rateLimitReachedType"].is_string() {
-        reading.note = "Account limit reached".into();
-    }
-    Some(reading)
+    Some(Reading::new(title(&main["planType"]), pools))
 }
 
 pub fn copilot(home: &Path) -> Option<Reading> {
@@ -241,11 +244,15 @@ fn parse_copilot(data: &Value) -> Option<Reading> {
     let plan = title(&data["copilot_plan"])
         .trim_start_matches("Individual ")
         .to_owned();
-    let reset = date(&data["quota_reset_date_utc"]).or_else(|| {
-        format!("{}T00:00:00Z", data["quota_reset_date"].as_str()?)
-            .parse()
-            .ok()
-    });
+    let reset = ["quota_reset_date_utc", "quota_reset_date"]
+        .into_iter()
+        .find_map(|key| {
+            let value = &data[key];
+            date(value).or_else(|| {
+                let day = value.as_str()?.parse::<chrono::NaiveDate>().ok()?;
+                Some(day.and_hms_opt(0, 0, 0)?.and_utc())
+            })
+        });
     let mut pool = Pool::default();
     let unit = if q["token_based_billing"] == true || data["token_based_billing"] == true {
         "AI credits"
@@ -260,7 +267,8 @@ fn parse_copilot(data: &Value) -> Option<Reading> {
         let fraction = q["percent_remaining"]
             .as_f64()
             .or_else(|| Some(n? / total * 100.))?;
-        pool.meters.push(Meter::new("Monthly", fraction, reset)?);
+        pool.meters
+            .push(Meter::new(Quota::Monthly, fraction, reset)?);
         match n {
             Some(n) if n.fract() != 0. => format!("{n:.1} of {total:.0} {unit} left"),
             Some(n) => format!("{n:.0} of {total:.0} {unit} left"),
@@ -275,6 +283,7 @@ fn parse_copilot(data: &Value) -> Option<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::MeterState;
     use serde_json::json;
 
     #[test]
@@ -293,12 +302,45 @@ mod tests {
         assert_eq!(data.plan, "Plus");
         assert_eq!(data.pools.len(), 2);
         let meters = &data.pools[0].meters;
-        assert_eq!(meters[0].label, "5 hours");
+        assert_eq!(meters[0].quota, Quota::Session);
         assert_eq!(meters[0].left, 68.);
         assert_eq!(meters[0].reset.unwrap().timestamp(), 1800000000);
-        assert_eq!(meters[1].label, "Weekly");
+        assert_eq!(meters[1].quota, Quota::Weekly);
         assert_eq!(meters[1].left, 0.);
-        assert_eq!(data.pools[1].meters[0].label, "15 min");
+        let now = Stamp::from_timestamp(1799999999, 0).unwrap();
+        assert_eq!(data.pools[0].state(&meters[0], now), MeterState::Blocked);
+        assert_eq!(data.pools[1].meters[0].quota.label(), "15 min");
+    }
+
+    #[test]
+    fn codex_reports_explicit_limits_even_without_an_empty_window() {
+        let data = parse_codex(&json!({"rateLimits": {
+            "spendControlReached":true,
+            "primary":{"windowDurationMins":300,"usedPercent":20}
+        }}))
+        .unwrap();
+        let pool = &data.pools[0];
+        assert_eq!(pool.state(&pool.meters[0], data.at), MeterState::Blocked);
+        let data =
+            parse_codex(&json!({"rateLimits":{"rateLimitReachedType":"usage_limit"}})).unwrap();
+        assert!(data.pools[0].account_blocked(data.at));
+    }
+
+    #[test]
+    fn copilot_preserves_offsets_and_prefers_the_utc_field() {
+        let mut data = json!({
+            "quota_reset_date_utc": "2027-01-01T00:00:00Z",
+            "quota_reset_date": "2027-01-01T11:30:00+08:00",
+            "quota_snapshots":{"premium_interactions":{"entitlement":300,"remaining":0}}
+        });
+        let reset = |data: &Value| {
+            parse_copilot(data).unwrap().pools[0].meters[0]
+                .reset
+                .unwrap()
+        };
+        assert_eq!(reset(&data).timestamp(), 1798761600);
+        data["quota_reset_date_utc"] = Value::Null;
+        assert_eq!(reset(&data).timestamp(), 1798761600 + 3 * 3600 + 1800);
     }
 
     #[test]
